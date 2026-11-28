@@ -93,6 +93,17 @@ case $("$SKYRIMMT_ROOT/scripts/dxmt.sh" status) in
   *) fail "no Wine runtime" ;;
 esac
 
+# before the audio fixes below: they patch this driver
+step "Sound in Steam Remote Play (Wine audio driver ${WINECOREAUDIO_VERSION:-from the runtime})"
+case $("$SKYRIMMT_ROOT/scripts/winecoreaudio.sh" status) in
+  up-to-date) skip "installed" ;;
+  outdated*)
+    if ! stop_idle_wine; then todo "quit Skyrim and Steam, then run setup again (the audio driver can't be replaced while Wine runs)"
+    else out=$("$SKYRIMMT_ROOT/scripts/winecoreaudio.sh" install) && ok "$out" || fail "$out"; fi ;;
+  other-runtime*) todo "the pinned audio driver is for another Wine runtime: Steam Remote Play streams stay silent" ;;
+  *) fail "no Wine runtime" ;;
+esac
+
 step "Smooth mouse fix (Wine patch)"
 st=$(SKYRIM_HOME="$SKYRIM_HOME" /bin/bash "$PATCH" status 2>&1)
 case $st in

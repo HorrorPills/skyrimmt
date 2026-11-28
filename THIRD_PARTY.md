@@ -22,6 +22,13 @@ like CrossOver's audio setting) instead of the device's; applied locally, origin
 changes the driver's default device period from 10 to 30 ms (`def_period`), which removes the output underruns that
 cause crackling with Microsoft's XAudio2 (measured with `tools/audiotap`).
 
+**Audio driver with loopback capture:** `scripts/winecoreaudio.sh` (setup) replaces the runtime's `winecoreaudio.so`
+with one built by `tools/winecoreaudio/build.sh` from Wine 10.0 (LGPL-2.1-or-later,
+https://gitlab.winehq.org/wine/wine, tag `wine-10.0`) plus `tools/winecoreaudio/loopback.patch`, which records WASAPI
+loopback streams (Steam Remote Play's sound) through Core Audio process taps on macOS 14.2+. The release asset holds
+the patch next to the driver; the runtime's driver is kept in `$SKYRIM_HOME/backups/winecoreaudio-runtime.so`. The
+two patches above apply to this driver too.
+
 **Modification:** on the user's machine, `tools/wine-patches/winemac_warp_nodiscard.sh` (from tf2mt) binary-patches
 two instructions in Wine's `winemac.so` so mouse motion isn't discarded on cursor warps. The shipped runtime is
 unmodified; the patch is applied locally (original kept in `$SKYRIM_HOME/backups/winemac.so.orig`) and can be

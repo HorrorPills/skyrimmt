@@ -44,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>SkyrimMT</string>
   <key>CFBundleIdentifier</key><string>local.skyrimmt.launcher</string>
   <key>NSMicrophoneUsageDescription</key><string>Games running in SkyrimMT can use the microphone for voice chat (Keizaal Online, SkyMP).</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Steam Remote Play records the sound your Mac plays and sends it to the device you stream to.</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -109,6 +110,8 @@ cat > "$SES/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>SkyrimMT Session</string>
   <key>CFBundleIdentifier</key><string>local.skyrimmt.session</string>
   <key>NSMicrophoneUsageDescription</key><string>Games running in SkyrimMT can use the microphone for voice chat (Keizaal Online, SkyMP).</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Steam Remote Play records the sound your Mac plays and sends it to the device you stream to.</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -117,6 +120,12 @@ cat > "$SES/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
+# The Session app is the one macOS asks for permissions (microphone, system audio recording for Steam Remote Play):
+# give it the translated permission texts too.
+for L in "$ROOT"/app/Resources/*.lproj; do
+  [ -f "$L/InfoPlist.strings" ] || continue
+  mkdir -p "$SES/Contents/Resources/$(basename "$L")"; cp "$L/InfoPlist.strings" "$SES/Contents/Resources/$(basename "$L")/"
+done
 # Stable signing identity (self-made, in its own keychain) when available: the designated requirement then stays the
 # same across builds, so macOS keeps the Keychain "Always Allow" for the Nexus API key (ad-hoc changes every build).
 SIGN_KC="$HOME/Library/Keychains/skyrimmt-signing.keychain-db"; SIGN_PW="$ROOT/build/.signing-keychain-pass"

@@ -1,1 +1,2 @@
 "NSMicrophoneUsageDescription" = "通过 SkyrimMT 运行的游戏可以使用麦克风进行语音聊天（例如 Keizaal Online、SkyMP）。";
+"NSAudioCaptureUsageDescription" = "Steam 远程畅玩会录制 Mac 正在播放的声音，并发送到接收串流的设备。";

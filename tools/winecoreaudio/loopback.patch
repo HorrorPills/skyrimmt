@@ -1,0 +1,418 @@
+diff --git a/dlls/winecoreaudio.drv/Makefile.in b/dlls/winecoreaudio.drv/Makefile.in
+index 1bcc58d..39dfd4b 100644
+--- a/dlls/winecoreaudio.drv/Makefile.in
++++ b/dlls/winecoreaudio.drv/Makefile.in
+@@ -2,10 +2,11 @@ MODULE    = winecoreaudio.drv
+ UNIXLIB   = winecoreaudio.so
+ IMPORTS   = uuid ole32 user32 advapi32
+ DELAYIMPORTS = winmm
+-UNIX_LIBS    = $(COREAUDIO_LIBS)
++UNIX_LIBS    = $(COREAUDIO_LIBS) -framework Foundation
+ 
+ SOURCES = \
+ 	coreaudio.c \
++	coreaudio_tap.m \
+ 	coremidi.c \
+ 	midi.c \
+ 	mmdevdrv.c
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 377f3f5..04106eb 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,8 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ 
++#include "coreaudio_tap.h"
++
+ #undef LoadResource
+ #undef CompareString
+ #undef GetCurrentThread
+@@ -91,6 +93,8 @@ struct coreaudio_stream
+     AudioConverterRef converter;
+     AudioStreamBasicDescription dev_desc; /* audio unit format, not necessarily the same as fmt */
+     AudioDeviceID dev_id;
++    BOOL loopback;
++    AudioObjectID tap_id; /* loopback only; dev_id is then the tap's aggregate device */
+ 
+     EDataFlow flow;
+     DWORD flags;
+@@ -115,6 +119,17 @@ static const REFERENCE_TIME min_period = 50000;
+ 
+ static ULONG_PTR zero_bits = 0;
+ 
++/* Loopback capture devices are named after the render device they record:
++ * this prefix followed by the render device's UID. */
++static const char loopback_prefix[] = "wine-loopback:";
++
++static const char *loopback_render_uid(const char *device)
++{
++    if(device && !strncmp(device, loopback_prefix, sizeof(loopback_prefix) - 1))
++        return device + sizeof(loopback_prefix) - 1;
++    return NULL;
++}
++
+ static NTSTATUS unix_not_implemented(void *args)
+ {
+     return STATUS_SUCCESS;
+@@ -720,6 +735,7 @@ static NTSTATUS unix_create_stream(void *args)
+     struct create_stream_params *params = args;
+     struct coreaudio_stream *stream;
+     AURenderCallbackStruct input;
++    const char *render_uid;
+     OSStatus sc;
+     SIZE_T size;
+ 
+@@ -738,8 +754,25 @@ static NTSTATUS unix_create_stream(void *args)
+ 
+     stream->period = params->period;
+     stream->period_frames = muldiv(params->period, stream->fmt->nSamplesPerSec, 10000000);
+-    stream->dev_id = dev_id_from_device(params->device);
+     stream->flow = params->flow;
++
++    if((render_uid = loopback_render_uid(params->device))){
++        if(params->flow != eCapture){
++            params->result = AUDCLNT_E_WRONG_ENDPOINT_TYPE;
++            goto end;
++        }
++        sc = ca_loopback_create(render_uid, &stream->tap_id, &stream->dev_id);
++        if(sc != noErr){
++            WARN("Couldn't create loopback tap for device %s: %x\n", render_uid, (int)sc);
++            params->result = AUDCLNT_E_DEVICE_INVALIDATED;
++            goto end;
++        }
++        TRACE("Loopback of %s: tap %u, aggregate device %u\n", render_uid,
++              (unsigned int)stream->tap_id, (unsigned int)stream->dev_id);
++        stream->loopback = TRUE;
++    }else
++        stream->dev_id = dev_id_from_device(params->device);
++
+     stream->flags = params->flags;
+     stream->share = params->share;
+ 
+@@ -805,6 +838,7 @@ end:
+     if(FAILED(params->result)){
+         if(stream->converter) AudioConverterDispose(stream->converter);
+         if(stream->unit) AudioComponentInstanceDispose(stream->unit);
++        if(stream->loopback) ca_loopback_destroy(stream->tap_id, stream->dev_id);
+         free(stream->fmt);
+         free(stream);
+     } else {
+@@ -832,6 +866,8 @@ static NTSTATUS unix_release_stream( void *args )
+         AudioComponentInstanceDispose(stream->unit);
+     }
+ 
++    if(stream->loopback) ca_loopback_destroy(stream->tap_id, stream->dev_id);
++
+     if(stream->converter) AudioConverterDispose(stream->converter);
+     free(stream->resamp_buffer);
+     free(stream->wrap_buffer);
+@@ -1005,11 +1041,14 @@ static NTSTATUS unix_get_mix_format(void *args)
+     UInt32 size;
+     OSStatus sc;
+     int i;
+-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
++    /* a loopback stream has the format of the render device it records */
++    const char *render_uid = loopback_render_uid(params->device);
++    const EDataFlow flow = render_uid ? eRender : params->flow;
++    const AudioDeviceID dev_id = dev_id_from_device(render_uid ? render_uid : params->device);
+ 
+     params->fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+ 
+-    addr.mScope = get_scope(params->flow);
++    addr.mScope = get_scope(flow);
+     addr.mElement = 0;
+     addr.mSelector = kAudioDevicePropertyPreferredChannelLayout;
+ 
+@@ -1041,7 +1080,7 @@ static NTSTATUS unix_get_mix_format(void *args)
+     }
+ 
+     if(params->fmt->Format.nChannels == 0){
+-        addr.mScope = get_scope(params->flow);
++        addr.mScope = get_scope(flow);
+         addr.mElement = 0;
+         addr.mSelector = kAudioDevicePropertyStreamConfiguration;
+ 
+@@ -1105,7 +1144,11 @@ static NTSTATUS unix_is_format_supported(void *args)
+     AudioStreamBasicDescription dev_desc;
+     AudioConverterRef converter;
+     AudioComponentInstance unit;
+-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
++    /* check a loopback stream's format against the render device it records */
++    const char *render_uid = loopback_render_uid(params->device);
++    const char *device = render_uid ? render_uid : params->device;
++    const EDataFlow flow = render_uid ? eRender : params->flow;
++    const AudioDeviceID dev_id = dev_id_from_device(device);
+ 
+     params->result = S_OK;
+ 
+@@ -1135,10 +1178,10 @@ static NTSTATUS unix_is_format_supported(void *args)
+         params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+         return STATUS_SUCCESS;
+     }
+-    unit = get_audiounit(params->flow, dev_id);
++    unit = get_audiounit(flow, dev_id);
+ 
+     converter = NULL;
+-    params->result = ca_setup_audiounit(params->flow, unit, params->fmt_in, &dev_desc, &converter);
++    params->result = ca_setup_audiounit(flow, unit, params->fmt_in, &dev_desc, &converter);
+     AudioComponentInstanceDispose(unit);
+     if(FAILED(params->result)) goto unsupported;
+     if(converter) AudioConverterDispose(converter);
+@@ -1150,8 +1193,8 @@ unsupported:
+     if(params->fmt_out){
+         struct get_mix_format_params get_mix_params =
+         {
+-            .device = params->device,
+-            .flow = params->flow,
++            .device = device,
++            .flow = flow,
+             .fmt = params->fmt_out,
+         };
+ 
+@@ -1163,6 +1206,35 @@ unsupported:
+     return STATUS_SUCCESS;
+ }
+ 
++static NTSTATUS unix_get_loopback_capture_device(void *args)
++{
++    struct get_loopback_capture_device_params *params = args;
++    UINT32 len;
++
++    if(!ca_loopback_supported()){
++        FIXME("Loopback capture needs macOS 14.2 or later.\n");
++        params->result = E_NOTIMPL;
++        return STATUS_SUCCESS;
++    }
++
++    if(!params->device || !params->device[0] ||
++       dev_id_from_device(params->device) == kAudioObjectUnknown){
++        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
++        return STATUS_SUCCESS;
++    }
++
++    len = sizeof(loopback_prefix) - 1 + strlen(params->device) + 1;
++    if(len > params->ret_device_len){
++        params->ret_device_len = len;
++        params->result = STATUS_BUFFER_TOO_SMALL;
++        return STATUS_SUCCESS;
++    }
++
++    snprintf(params->ret_device, len, "%s%s", loopback_prefix, params->device);
++    params->result = S_OK;
++    return STATUS_SUCCESS;
++}
++
+ static NTSTATUS unix_get_device_period(void *args)
+ {
+     struct get_device_period_params *params = args;
+@@ -1837,7 +1909,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     unix_get_capture_buffer,
+     unix_release_capture_buffer,
+     unix_is_format_supported,
+-    unix_not_implemented,
++    unix_get_loopback_capture_device,
+     unix_get_mix_format,
+     unix_get_device_period,
+     unix_get_buffer_size,
+@@ -2030,6 +2102,29 @@ static NTSTATUS unix_wow64_is_format_supported(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
++static NTSTATUS unix_wow64_get_loopback_capture_device(void *args)
++{
++    struct
++    {
++        PTR32 name;
++        PTR32 device;
++        PTR32 ret_device;
++        UINT32 ret_device_len;
++        HRESULT result;
++    } *params32 = args;
++    struct get_loopback_capture_device_params params =
++    {
++        .name = ULongToPtr(params32->name),
++        .device = ULongToPtr(params32->device),
++        .ret_device = ULongToPtr(params32->ret_device),
++        .ret_device_len = params32->ret_device_len,
++    };
++    unix_get_loopback_capture_device(&params);
++    params32->result = params.result;
++    params32->ret_device_len = params.ret_device_len;
++    return STATUS_SUCCESS;
++}
++
+ static NTSTATUS unix_wow64_get_mix_format(void *args)
+ {
+     struct
+@@ -2294,7 +2389,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     unix_wow64_get_capture_buffer,
+     unix_release_capture_buffer,
+     unix_wow64_is_format_supported,
+-    unix_not_implemented,
++    unix_wow64_get_loopback_capture_device,
+     unix_wow64_get_mix_format,
+     unix_wow64_get_device_period,
+     unix_wow64_get_buffer_size,
+diff --git a/dlls/winecoreaudio.drv/coreaudio_tap.h b/dlls/winecoreaudio.drv/coreaudio_tap.h
+new file mode 100644
+index 0000000..7039446
+--- /dev/null
++++ b/dlls/winecoreaudio.drv/coreaudio_tap.h
+@@ -0,0 +1,35 @@
++/*
++ * Core Audio process taps for WASAPI loopback capture
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_COREAUDIO_TAP_H
++#define __WINE_COREAUDIO_TAP_H
++
++#include <CoreAudio/AudioHardware.h>
++
++/* Process taps need macOS 14.2 or later. */
++extern int ca_loopback_supported(void);
++
++/* Creates a private tap on everything played to the output device with UID
++ * render_uid, wrapped in a private aggregate device that can be opened for
++ * input like a microphone. */
++extern OSStatus ca_loopback_create(const char *render_uid, AudioObjectID *tap_id,
++                                   AudioObjectID *aggregate_id);
++
++extern void ca_loopback_destroy(AudioObjectID tap_id, AudioObjectID aggregate_id);
++
++#endif /* __WINE_COREAUDIO_TAP_H */
+diff --git a/dlls/winecoreaudio.drv/coreaudio_tap.m b/dlls/winecoreaudio.drv/coreaudio_tap.m
+new file mode 100644
+index 0000000..3962780
+--- /dev/null
++++ b/dlls/winecoreaudio.drv/coreaudio_tap.m
+@@ -0,0 +1,115 @@
++/*
++ * Core Audio process taps for WASAPI loopback capture
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#import <Foundation/Foundation.h>
++#import <CoreAudio/CoreAudio.h>
++#import <CoreAudio/AudioHardwareTapping.h>
++#import <CoreAudio/CATapDescription.h>
++
++#include "coreaudio_tap.h"
++
++int ca_loopback_supported(void)
++{
++    if (@available(macOS 14.2, *))
++        return 1;
++    return 0;
++}
++
++OSStatus ca_loopback_create(const char *render_uid, AudioObjectID *tap_id,
++                            AudioObjectID *aggregate_id)
++{
++    OSStatus sc = kAudioHardwareUnsupportedOperationError;
++
++    *tap_id = kAudioObjectUnknown;
++    *aggregate_id = kAudioObjectUnknown;
++
++    if (@available(macOS 14.2, *))
++    {
++        @autoreleasepool
++        {
++            NSString *device = [NSString stringWithUTF8String:render_uid];
++            CATapDescription *desc;
++            NSDictionary *aggregate_desc;
++
++            if (!device)
++                return kAudioHardwareIllegalOperationError;
++
++            /* Like Windows loopback, capture every process playing to the
++             * device, this one included. If macOS hasn't granted this app
++             * the audio capture permission, all of this still succeeds and
++             * the tap delivers silence. */
++            desc = [[CATapDescription alloc] initExcludingProcesses:@[]
++                                                       andDeviceUID:device
++                                                         withStream:0];
++            [desc setName:@"Wine loopback"];
++            [desc setPrivate:YES];
++            [desc setMuteBehavior:CATapUnmuted];
++
++            sc = AudioHardwareCreateProcessTap(desc, tap_id);
++            if (sc != noErr)
++            {
++                [desc release];
++                *tap_id = kAudioObjectUnknown;
++                return sc;
++            }
++
++            /* The output device is the clock source. FIXME: if that device
++             * also has input channels, they come before the tap's channels
++             * on the aggregate device's input side. */
++            aggregate_desc = @{
++                @kAudioAggregateDeviceNameKey: @"Wine loopback",
++                @kAudioAggregateDeviceUIDKey: [[NSUUID UUID] UUIDString],
++                @kAudioAggregateDeviceMainSubDeviceKey: device,
++                @kAudioAggregateDeviceIsPrivateKey: @YES,
++                @kAudioAggregateDeviceIsStackedKey: @NO,
++                @kAudioAggregateDeviceSubDeviceListKey: @[
++                    @{ @kAudioSubDeviceUIDKey: device }
++                ],
++                @kAudioAggregateDeviceTapListKey: @[
++                    @{
++                        @kAudioSubTapUIDKey: [[desc UUID] UUIDString],
++                        @kAudioSubTapDriftCompensationKey: @YES
++                    }
++                ]
++            };
++            [desc release];
++
++            sc = AudioHardwareCreateAggregateDevice((CFDictionaryRef)aggregate_desc, aggregate_id);
++            if (sc != noErr)
++            {
++                AudioHardwareDestroyProcessTap(*tap_id);
++                *tap_id = kAudioObjectUnknown;
++                *aggregate_id = kAudioObjectUnknown;
++            }
++        }
++    }
++
++    return sc;
++}
++
++void ca_loopback_destroy(AudioObjectID tap_id, AudioObjectID aggregate_id)
++{
++    if (aggregate_id != kAudioObjectUnknown)
++        AudioHardwareDestroyAggregateDevice(aggregate_id);
++
++    if (@available(macOS 14.2, *))
++    {
++        if (tap_id != kAudioObjectUnknown)
++            AudioHardwareDestroyProcessTap(tap_id);
++    }
++}

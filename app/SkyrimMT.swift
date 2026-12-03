@@ -372,8 +372,9 @@ final class Launcher: ObservableObject {
             }
             let m = state(Paths.mousePatch), c = state(Paths.dxmtPatch)
             let d = shell(["/bin/bash", Paths.script("dxmt.sh"), "status"]).output.hasPrefix("up-to-date")
+            let a = !shell(["/bin/bash", Paths.script("winecoreaudio.sh"), "status"]).output.hasPrefix("outdated")
             let g = shell(["/bin/bash", Paths.script("gamefiles.sh"), "status"]).output.split(separator: "\n").map(String.init)
-            await MainActor.run { self.mouseFix = m; self.crashFix = c; self.dxmtCurrent = d; self.missingGameFiles = g; self.refreshChecks(); self.checksKnown = true; then?() }
+            await MainActor.run { self.mouseFix = m; self.crashFix = c; self.dxmtCurrent = d; self.audioDriverCurrent = a; self.missingGameFiles = g; self.refreshChecks(); self.checksKnown = true; then?() }
         }
     }
 
@@ -382,6 +383,13 @@ final class Launcher: ObservableObject {
         let conf = (try? String(contentsOfFile: Paths.releaseConf, encoding: .utf8)) ?? ""
         return conf.split(separator: "\n").first { $0.hasPrefix("DXMT_VERSION=") }
             .map { String($0.dropFirst("DXMT_VERSION=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) }?.nonEmpty
+    }
+    /// Wine audio driver with loopback capture pinned in config/release.conf (scripts/winecoreaudio.sh installs it);
+    /// nil: the runtime's own, which can't record Steam Remote Play's sound.
+    static var pinnedAudioDriver: String? {
+        let conf = (try? String(contentsOfFile: Paths.releaseConf, encoding: .utf8)) ?? ""
+        return conf.split(separator: "\n").first { $0.hasPrefix("WINECOREAUDIO_VERSION=") }
+            .map { String($0.dropFirst("WINECOREAUDIO_VERSION=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) }?.nonEmpty
     }
     /// Runtime version this SkyrimMT ships (config/release.conf RUNTIME_VERSION); nil: not pinned.
     static var pinnedRuntime: String? {
@@ -399,6 +407,8 @@ final class Launcher: ObservableObject {
     private var restoringGameFiles = false
     /// The pinned DXMT is what the runtime and the prefix really hold (scripts/dxmt.sh status).
     @Published var dxmtCurrent = true
+    /// The pinned audio driver is installed in the runtime (scripts/winecoreaudio.sh status).
+    @Published var audioDriverCurrent = true
 
     func refreshChecks() {
         isGOG = Paths.isGOG
@@ -413,7 +423,10 @@ final class Launcher: ObservableObject {
                        fix: "Applied by “Run setup” (without it Skyrim quits after the logo)."),
             SetupCheck(id: "dxmt", title: localizedFormat("Metal renderer (DXMT %@)", Launcher.pinnedDXMT ?? "runtime"), ok: dxmtCurrent,
                        fix: "Click “Re-check” (or “Set up everything”) with Skyrim and Steam closed: updates DXMT (no more black shadows following characters)."),
-        ] + (isGOG ? [
+        ] + (isGOG || Launcher.pinnedAudioDriver == nil ? [] : [
+            SetupCheck(id: "audiodriver", title: "Sound in Steam Remote Play (Wine audio driver)", ok: audioDriverCurrent,
+                       fix: "Click “Re-check” (or “Set up everything”) with Skyrim and Steam closed: installs Wine’s audio driver that can record the game’s sound for the stream."),
+        ]) + (isGOG ? [
             SetupCheck(id: "skyrim", title: "Skyrim Anniversary Edition installed (GOG)", ok: skyrimInstalled,
                        fix: "Click “Install from GOG…” and choose the folder with your GOG installers (≈27 GB)."),
         ] : [

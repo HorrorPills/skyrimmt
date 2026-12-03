@@ -1236,3 +1236,5 @@
 "Add to “%@”" = "Lägg till i ”%@”";
 "Removes its mods and plugins from “%@” (the mods only it uses are deleted). The profile and its other collections stay." = "Tar bort dess mods och plugins från ”%@” (mods som bara den använder raderas). Profilen och dess andra samlingar finns kvar.";
 "Installs it on top of this profile's mods, reusing the mods it already has (nothing to download). Its own profile stays until you delete it." = "Installerar den ovanpå profilens mods och återanvänder mods som redan finns (inget att ladda ner). Dess egen profil finns kvar tills du tar bort den.";
+"Sound in Steam Remote Play (Wine audio driver)" = "Ljud i Steam Remote Play (Wines ljuddrivrutin)";
+"Click “Re-check” (or “Set up everything”) with Skyrim and Steam closed: installs Wine’s audio driver that can record the game’s sound for the stream." = "Klicka på ”Kontrollera igen” (eller ”Ställ in allt”) med Skyrim och Steam stängda: installerar Wines ljuddrivrutin som kan spela in spelets ljud till streamen.";

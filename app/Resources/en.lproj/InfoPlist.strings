@@ -1,1 +1,2 @@
 "NSMicrophoneUsageDescription" = "Games running in SkyrimMT can use the microphone for voice chat (Keizaal Online, SkyMP).";
+"NSAudioCaptureUsageDescription" = "Steam Remote Play records the sound your Mac plays and sends it to the device you stream to.";

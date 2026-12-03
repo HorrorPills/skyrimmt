@@ -1202,3 +1202,5 @@
 "Add to “%@”" = "添加到“%@”";
 "Removes its mods and plugins from “%@” (the mods only it uses are deleted). The profile and its other collections stay." = "从“%@”中移除它的模组和插件（仅它使用的模组会被删除）。配置文件及其中的其他合集保留不变。";
 "Installs it on top of this profile's mods, reusing the mods it already has (nothing to download). Its own profile stays until you delete it." = "将它叠加安装到此配置文件的模组之上，并复用已安装的模组（无需下载）。它原来的配置文件会保留，直到你删除它。";
+"Sound in Steam Remote Play (Wine audio driver)" = "Steam 远程畅玩的声音（Wine 音频驱动）";
+"Click “Re-check” (or “Set up everything”) with Skyrim and Steam closed: installs Wine’s audio driver that can record the game’s sound for the stream." = "请先退出天际和 Steam，再点击“重新检查”（或“一键完成安装”）：会安装能为串流录制游戏声音的 Wine 音频驱动。";

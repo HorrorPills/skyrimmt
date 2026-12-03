@@ -1,1 +1,2 @@
 "NSMicrophoneUsageDescription" = "Spel som körs i SkyrimMT kan använda mikrofonen för röstchatt, till exempel Keizaal Online och SkyMP.";
+"NSAudioCaptureUsageDescription" = "Steam Remote Play spelar in ljudet som din Mac spelar upp och skickar det till enheten du streamar till.";

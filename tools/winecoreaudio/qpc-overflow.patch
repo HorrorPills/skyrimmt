@@ -1,0 +1,55 @@
+From 5a66c3e86945710eba479f35374e317de3bb853a Mon Sep 17 00:00:00 2001
+From: Paul Gofman <pgofman@codeweavers.com>
+Date: Fri, 30 Oct 2026 00:02:57 +0000
+Subject: [PATCH] mmdevapi: Don't try to convert QPC and avoid overflow.
+
+Multiplication overflows with big enough system uptime,
+while this conversion is not really needed.
+
+[SkyrimMT: the winecoreaudio part of Wine commit 5a66c3e86945, unchanged; line numbers are for Wine 10.0 with
+loopback.patch applied. Not in Wine 10.0 or 11.0.]
+---
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 04106eb..8bf8e36 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -1673,7 +1673,7 @@ static NTSTATUS unix_get_capture_buffer(void *args)
+     struct get_capture_buffer_params *params = args;
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+     UINT32 chunk_bytes, chunk_frames;
+-    LARGE_INTEGER stamp, freq;
++    LARGE_INTEGER stamp;
+     SIZE_T size;
+ 
+     os_unfair_lock_lock(&stream->lock);
+@@ -1714,8 +1714,8 @@ static NTSTATUS unix_get_capture_buffer(void *args)
+     if(params->devpos)
+         *params->devpos = stream->written_frames;
+     if(params->qpcpos){ /* fixme: qpc of recording time */
+-        NtQueryPerformanceCounter(&stamp, &freq);
+-        *params->qpcpos = (stamp.QuadPart * (INT64)10000000) / freq.QuadPart;
++        NtQueryPerformanceCounter(&stamp, NULL);
++        *params->qpcpos = stamp.QuadPart;
+     }
+     params->result = S_OK;
+ 
+@@ -1776,7 +1776,7 @@ static NTSTATUS unix_get_position(void *args)
+ {
+     struct get_position_params *params = args;
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+-    LARGE_INTEGER stamp, freq;
++    LARGE_INTEGER stamp;
+ 
+     if (params->device) {
+         FIXME("Device position reporting not implemented\n");
+@@ -1792,8 +1792,8 @@ static NTSTATUS unix_get_position(void *args)
+         *params->pos *= stream->fmt->nBlockAlign;
+ 
+     if(params->qpctime){
+-        NtQueryPerformanceCounter(&stamp, &freq);
+-        *params->qpctime = (stamp.QuadPart * (INT64)10000000) / freq.QuadPart;
++        NtQueryPerformanceCounter(&stamp, NULL);
++        *params->qpctime = stamp.QuadPart;
+     }
+ 
+     os_unfair_lock_unlock(&stream->lock);

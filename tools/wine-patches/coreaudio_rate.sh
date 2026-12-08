@@ -6,7 +6,7 @@
 # audio crackles under Wine; mixing at 96 kHz fixes it — the same "audio sample rate" setting CrossOver exposes in its
 # Wine settings. macOS's output unit converts to the device's real rate, so the interface itself is not changed.
 # Source (dlls/winecoreaudio.drv/coreaudio.c, unix_get_mix_format): params->fmt->Format.nSamplesPerSec = rate;
-# Code (file 0x2071; 0x24ba in SkyrimMT's build with loopback capture, tools/winecoreaudio, same instructions):
+# Code (file 0x2071; 0x249a in SkyrimMT's build with loopback capture, tools/winecoreaudio, same instructions):
 #   cvttsd2si rax,[rbp-0x58] ; mov rcx,[rbx+0x10] ; mov [rcx+0x4],eax
 # Patch: the conversion becomes mov eax,<rate> + nop (f2 48 0f 2c 45 a8 → b8 <imm32> 90). Same length.
 # Usage: coreaudio_rate.sh apply [rate]|revert|status       status: original | patched-<rate> | unknown
@@ -14,7 +14,7 @@ set -u
 SKYRIM_HOME="${SKYRIM_HOME:-$HOME/Games/skyrim}"
 FILE="$SKYRIM_HOME/wine/lib/wine/x86_64-unix/winecoreaudio.so"
 BACKUP="$SKYRIM_HOME/backups/winecoreaudio.so.orig"
-OFFS="8305 9402"              # 0x2071: the runtime's driver; 0x24ba: SkyrimMT's build (tools/winecoreaudio)
+OFFS="8305 9370"              # 0x2071: the runtime's driver; 0x249a: SkyrimMT's build (tools/winecoreaudio)
 ORIG=f2480f2c45a8488b4b10
 TAIL=488b4b10                 # the following instruction, part of the match
 

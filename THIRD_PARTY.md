@@ -25,9 +25,11 @@ cause crackling with Microsoft's XAudio2 (measured with `tools/audiotap`).
 **Audio driver with loopback capture:** `scripts/winecoreaudio.sh` (setup) replaces the runtime's `winecoreaudio.so`
 with one built by `tools/winecoreaudio/build.sh` from Wine 10.0 (LGPL-2.1-or-later,
 https://gitlab.winehq.org/wine/wine, tag `wine-10.0`) plus `tools/winecoreaudio/loopback.patch`, which records WASAPI
-loopback streams (Steam Remote Play's sound) through Core Audio process taps on macOS 14.2+. The release asset holds
-the patch next to the driver; the runtime's driver is kept in `$SKYRIM_HOME/backups/winecoreaudio-runtime.so`. The
-two patches above apply to this driver too.
+loopback streams (Steam Remote Play's sound) through Core Audio process taps on macOS 14.2+, and
+`tools/winecoreaudio/qpc-overflow.patch`, Wine's own later fix for audio timestamps that overflow after about 25.6 hours
+of uptime (Wine commit 5a66c3e86945 by Paul Gofman, winecoreaudio part). The release asset holds the patches next to
+the driver; the runtime's driver is kept in `$SKYRIM_HOME/backups/winecoreaudio-runtime.so`. `coreaudio_rate.sh` and
+`coreaudio_period.sh` above apply to this driver too.
 
 **Modification:** on the user's machine, `tools/wine-patches/winemac_warp_nodiscard.sh` (from tf2mt) binary-patches
 two instructions in Wine's `winemac.so` so mouse motion isn't discarded on cursor warps. The shipped runtime is

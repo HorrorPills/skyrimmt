@@ -9,14 +9,14 @@
 # 96 kHz mix rate, coreaudio_rate.sh). Cost: ~20 ms more audio latency (sound only; input is unaffected).
 # Source (dlls/winecoreaudio.drv/coreaudio.c): static const REFERENCE_TIME def_period = 100000;
 # Code: get_device_period (file 0x25cd) and its 32-bit thunk (0x2fdf): movq $0x186a0,(reg) → movq $0x493e0,(reg)
-# (0x2a0d and 0x34af in SkyrimMT's build with loopback capture, tools/winecoreaudio: same instructions)
+# (0x29ed and 0x346f in SkyrimMT's build with loopback capture, tools/winecoreaudio: same instructions)
 # Usage: coreaudio_period.sh apply|revert|status
 set -u
 SKYRIM_HOME="${SKYRIM_HOME:-$HOME/Games/skyrim}"
 FILE="$SKYRIM_HOME/wine/lib/wine/x86_64-unix/winecoreaudio.so"
 # offset, original, patched: the runtime's driver, then SkyrimMT's build (tools/winecoreaudio)
 VARIANTS=("9677 48c700a0860100 48c700e0930400|12255 48c701a0860100 48c701e0930400"
-          "10765 48c700a0860100 48c700e0930400|13487 48c701a0860100 48c701e0930400")
+          "10733 48c700a0860100 48c700e0930400|13423 48c701a0860100 48c701e0930400")
 
 bytes_at() { /usr/bin/xxd -p -s "$1" -l 7 "$FILE" | tr -d '\n'; }
 state() {

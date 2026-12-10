@@ -2185,6 +2185,19 @@ struct ModManagerView: View {
         VStack(alignment: .leading, spacing: 10) {
             GroupBox {
                 HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "doc.text").font(.title2).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Game settings (INI)").font(.headline)
+                        Text("Edit Skyrim.ini, SkyrimPrefs.ini and SkyrimCustom.ini for the active profile.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Open INI Editor…") { model.iniEditor = IniEditorState(profile: model.profile) }
+                }
+                .padding(4)
+            }
+            GroupBox {
+                HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "list.number").font(.title2).frame(width: 28)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("LOOT (native)").font(.headline)

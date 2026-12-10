@@ -15,11 +15,46 @@ struct HealthItem: Identifiable {
 }
 
 extension ModManagerModel {
+    private var healthOverridesKey: String { "healthRequirementOverrides.\(profile)" }
+
+    /// Profile-scoped exceptions and manual replacements for Nexus requirement checks.
+    var healthRequirementOverrides: [String: Any] {
+        UserDefaults.standard.dictionary(forKey: healthOverridesKey) ?? [:]
+    }
+
+    var ignoredRequirementIDs: Set<Int> {
+        Set((healthRequirementOverrides["ignored"] as? [Int]) ?? [])
+    }
+
+    var linkedRequirementMods: [Int: String] {
+        let raw = healthRequirementOverrides["linked"] as? [String: String] ?? [:]
+        return Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in Int(key).map { ($0, value) } })
+    }
+
+    func setRequirementIgnored(_ modID: Int, _ ignored: Bool) {
+        var data = healthRequirementOverrides
+        var ids = Set((data["ignored"] as? [Int]) ?? [])
+        if ignored { ids.insert(modID) } else { ids.remove(modID) }
+        data["ignored"] = ids.sorted()
+        UserDefaults.standard.set(data, forKey: healthOverridesKey)
+        checkHealth()
+    }
+
+    func linkRequirement(_ requirementID: Int, to modID: String?) {
+        var data = healthRequirementOverrides
+        var links = data["linked"] as? [String: String] ?? [:]
+        if let modID { links[String(requirementID)] = modID } else { links.removeValue(forKey: String(requirementID)) }
+        data["linked"] = links
+        UserDefaults.standard.set(data, forKey: healthOverridesKey)
+        checkHealth()
+    }
+
     func checkHealth() {
         let k = kit, c = client()
         healthChecking = true
         Task.detached {
-            let reqs = (try? await k.checkRequirements { try await c.requirements(modID: $0) }) ?? []
+            let linked = await MainActor.run { self.linkedRequirementMods }
+            let reqs = (try? await k.checkRequirements(linkedMods: linked) { try await c.requirements(modID: $0) }) ?? []
             let masters = k.missingMasters()
             let loIssues = k.loadOrder().validate()
             let bsStale = k.autoBodySlide && k.bodySlideInstalled && k.bodySlideNeedsRun()   // off: the player chose not to
@@ -43,8 +78,11 @@ extension ModManagerModel {
 
     var healthItems: [HealthItem] {
         var out: [HealthItem] = []
-        let missing = requirementIssues.filter { $0.state == .missing && !$0.requirement.conditional }
-        for r in requirementIssues where !r.requirement.conditional {
+        let visibleRequirements = requirementIssues.filter {
+            !($0.state == .missing && ignoredRequirementIDs.contains($0.requirement.modID))
+        }
+        let missing = visibleRequirements.filter { $0.state == .missing && !$0.requirement.conditional }
+        for r in visibleRequirements where !r.requirement.conditional {
             let by = r.requiredBy.prefix(3).joined(separator: ", ") + (r.requiredBy.count > 3 ? localizedFormat(" and %ld more", r.requiredBy.count - 3) : "")
             switch r.state {
             case .missing:
@@ -154,6 +192,19 @@ extension ModManagerModel {
         return out.sorted { $0.severity.rawValue < $1.severity.rawValue }
     }
 
+    /// Requirements explicitly ignored by the user. Kept inspectable, but excluded from the active warning count.
+    var ignoredRequirementItems: [HealthItem] {
+        requirementIssues.filter {
+            $0.state == .missing && ignoredRequirementIDs.contains($0.requirement.modID)
+        }.map { r in
+            let by = r.requiredBy.prefix(3).joined(separator: ", ")
+            return HealthItem(id: r.id, severity: .info,
+                              title: r.requirement.name,
+                              detail: localizedFormat("Ignored requirement · Needed by %@", by),
+                              fix: nil, action: nil)
+        }
+    }
+
     /// Optional requirements ("optional", "if you use…", "recommended"): offered, never counted as problems.
     var suggestionItems: [HealthItem] {
         requirementIssues.filter(\.requirement.conditional).map { r in
@@ -211,6 +262,7 @@ extension ModManagerModel {
 
 struct HealthPage: View {
     @ObservedObject var model: ModManagerModel
+    @State private var showIgnoredRequirements = false
     var body: some View {
         let items = model.healthItems
         VStack(alignment: .leading, spacing: 10) {
@@ -237,9 +289,22 @@ struct HealthPage: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                let ignored = model.ignoredRequirementItems
+                if !ignored.isEmpty {
+                    Section {
+                        if showIgnoredRequirements {
+                            ForEach(ignored) { it in healthRow(it) }
+                        }
+                    } header: {
+                        Button { showIgnoredRequirements.toggle() } label: {
+                            Label(localizedFormat("Ignored requirements (%ld)", ignored.count),
+                                  systemImage: showIgnoredRequirements ? "chevron.down" : "chevron.right")
+                        }.buttonStyle(.plain)
+                    }
+                }
             }
             .overlay {
-                if items.isEmpty && !model.healthChecking && !model.showSuggestions {
+                if items.isEmpty && !model.healthChecking && !model.showSuggestions && !showIgnoredRequirements {
                     VStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill").font(.system(size: 38)).foregroundStyle(.green)
                         Text("No missing requirements or masters. Load order and generated files are up to date.").foregroundStyle(.secondary)
@@ -263,5 +328,40 @@ struct HealthPage: View {
                     if let fix = it.fix, let a = it.action { Button(fix, action: a).disabled(model.busy != nil) }
                 }
                 .padding(.vertical, 3)
+                .contextMenu {
+                    if it.id.hasPrefix("nexus:"), let modID = Int(it.id.dropFirst("nexus:".count)),
+                       let issue = model.requirementIssues.first(where: { $0.requirement.modID == modID }) {
+                        let isIgnored = model.ignoredRequirementIDs.contains(modID)
+                        if issue.state == .missing && !issue.requirement.conditional && !isIgnored {
+                            Button("Ignore warning (treat as optional)") { model.setRequirementIgnored(modID, true) }
+                        }
+                        if isIgnored {
+                            Button("Unignore warning") { model.setRequirementIgnored(modID, false) }
+                        }
+                        Menu("Link to installed mod…") {
+                            let candidates = model.mods.filter {
+                                !$0.separator && $0.inProfile && $0.nexusID == nil
+                            }
+                            if candidates.isEmpty {
+                                Text("No installed mods in this profile")
+                            } else {
+                                ForEach(candidates) { candidate in
+                                    Button {
+                                        model.linkRequirement(modID, to: candidate.id)
+                                    } label: {
+                                        if candidate.collection.isEmpty {
+                                            Text("\(candidate.name)  ·  Installed by Hand")
+                                        } else {
+                                            Text(candidate.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if model.linkedRequirementMods[modID] != nil {
+                            Button("Remove mod link", role: .destructive) { model.linkRequirement(modID, to: nil) }
+                        }
+                    }
+                }
     }
 }

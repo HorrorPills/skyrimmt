@@ -1498,6 +1498,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @StateObject private var launcher = Launcher()
     @StateObject private var updater = Updater()
+    @State private var iniEditor: IniEditorState?
     @AppStorage("autoUpdateCheck") private var autoUpdateCheck = true
     @AppStorage("metalHUD") private var metalHUD = false
     @AppStorage("frameLog") private var frameLog = false
@@ -1574,6 +1575,7 @@ struct ContentView: View {
             .ignoresSafeArea(edges: .top)
         }
         .frame(width: 980, height: 690 + keizaalRow)          // window adds the 32 pt title-bar inset on top
+        .sheet(item: $iniEditor) { st in IniEditorView(state: st, kit: mods.kit) { iniEditor = nil } }
         .animation(.easeInOut(duration: 0.2), value: launcher.message)
         .onReceive(NotificationCenter.default.publisher(for: .openModManager)) { _ in openWindow(id: "mods") }
         .onReceive(NotificationCenter.default.publisher(for: .updateInstalledTools)) { _ in mods.updateInstalledTools() }
@@ -1752,6 +1754,13 @@ struct ContentView: View {
                 }
                 .labelsHidden().frame(width: 230)
                 .disabled(launcher.gameRunning || !launcher.skyrimInstalled)
+            }
+            Divider().overlay(Color.white.opacity(0.06))
+            HStack {
+                RowText(title: "Game settings (INI)", detail: "Edit Skyrim.ini, SkyrimPrefs.ini and SkyrimCustom.ini for the active profile.")
+                Button("Edit INI Files…") { iniEditor = IniEditorState(profile: mods.profile) }
+                    .buttonStyle(SmallButtonStyle()).frame(width: 230)
+                    .disabled(launcher.gameRunning)
             }
             Divider().overlay(Color.white.opacity(0.06))
             HStack {

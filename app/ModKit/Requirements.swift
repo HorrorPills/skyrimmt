@@ -75,6 +75,7 @@ extension ModKit {
     /// Missing / disabled Nexus requirements of the enabled mods in the current profile.
     /// `fetch` is the network call (NexusClient.requirements); results are cached for `maxAge`.
     public func checkRequirements(maxAge: TimeInterval = 7 * 86400,
+                                  linkedMods: [Int: String] = [:],
                                   fetch: (Int) async throws -> [ModRequirement]) async throws -> [RequirementIssue] {
         let p = try currentProfile()
         var cache = readJSON(requirementCacheURL, RequirementCache.self) ?? RequirementCache()
@@ -93,6 +94,23 @@ extension ModKit {
             for r in reqs ?? [] where !r.external && r.modID != nid && !r.notApplicable {
                 let have = byNexus[r.modID]
                 if have?.enabled == true { continue }
+
+                // A player may associate a manually installed (or differently published) mod with this Nexus
+                // requirement. The association only satisfies it while that exact mod is still in this profile
+                // and enabled; stale associations fall back to the normal missing/disabled state.
+                if let linkedID = linkedMods[r.modID],
+                   let linked = p.mods.first(where: { $0.id == linkedID }),
+                   mod(linkedID) != nil {
+                    if linked.enabled { continue }
+                    if var i = issues[r.modID] {
+                        if !i.requiredBy.contains(m.name) { i.requiredBy.append(m.name) }
+                        issues[r.modID] = i
+                    } else {
+                        issues[r.modID] = RequirementIssue(requirement: r, requiredBy: [m.name], state: .disabled(linkedID))
+                    }
+                    continue
+                }
+
                 if var i = issues[r.modID] { if !i.requiredBy.contains(m.name) { i.requiredBy.append(m.name) }; issues[r.modID] = i }
                 else { issues[r.modID] = RequirementIssue(requirement: r, requiredBy: [m.name], state: have.map { .disabled($0.id) } ?? .missing) }
             }

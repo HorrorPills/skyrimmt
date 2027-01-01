@@ -217,7 +217,9 @@ public enum CollectionPublisher {
                                    "summary": metadata.summary, "description": metadata.description,
                                    "installInstructions": instructions]
         if !gameVersion.isEmpty { info["gameVersions"] = [gameVersion] }
-        return ["info": info, "mods": entries, "modRules": rules, "loadOrder": loadOrder]
+        // The Decky Nexus importer reads the collection's plugin list from `plugins`.
+        // SkyrimMT's importer accepts this Vortex key as well as its older `loadOrder` alias.
+        return ["info": info, "mods": entries, "modRules": rules, "plugins": loadOrder]
     }
 
     private static func makeAPImanifest(mods: [ResolvedMod], metadata: CollectionPublicationMetadata,

@@ -340,16 +340,36 @@ public final class NexusDownloader {
                     throw NexusError.checksum
                 }
             } else {
-                try? FileManager.default.removeItem(at: part)
                 if retryFromZero {
+                    try? FileManager.default.removeItem(at: part)
                     return try await fetch(url, to: dst, expectedSize: expectedSize, expectedMD5: expectedMD5,
                                            retryFromZero: false, progress: progress)
                 }
-                throw NexusError.badResponse("size \(got) ≠ \(e)")
+                guard archiveIsValid(part) else {
+                    try? FileManager.default.removeItem(at: part)
+                    throw NexusError.badResponse("size \(got) ≠ \(e)")
+                }
             }
         }
         try? FileManager.default.removeItem(at: dst)
         try FileManager.default.moveItem(at: part, to: dst)
+    }
+
+    /// Nexus can report a stale size without an MD5. After a clean retry, accept the bytes only when 7-Zip verifies
+    /// the complete archive. A missing verifier keeps the strict size check in place.
+    private func archiveIsValid(_ archive: URL) -> Bool {
+        let sevenZip = folder.deletingLastPathComponent().appendingPathComponent("tools/7zip/7zz")
+        guard FileManager.default.isExecutableFile(atPath: sevenZip.path) else { return false }
+        let process = Process()
+        process.executableURL = sevenZip
+        process.arguments = ["t", "-bd", archive.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch { return false }
     }
 }
 

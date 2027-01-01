@@ -9,11 +9,13 @@ public struct CollectionPublicationMetadata {
     public var description: String
     public var installInstructions: String
     public var adultContent: Bool
+    public var excludeLocalOverwrite: Bool
 
     public init(name: String, author: String, summary: String = "", description: String = "",
-                installInstructions: String = "", adultContent: Bool = false) {
+                installInstructions: String = "", adultContent: Bool = false, excludeLocalOverwrite: Bool = false) {
         self.name = name; self.author = author; self.summary = summary; self.description = description
         self.installInstructions = installInstructions; self.adultContent = adultContent
+        self.excludeLocalOverwrite = excludeLocalOverwrite
     }
 }
 
@@ -68,8 +70,10 @@ public enum CollectionPublisher {
         guard client.apiKey?.isEmpty == false else { throw NexusError.noKey }
 
         let enabledRecords = profile.mods.filter(\.enabled).compactMap { kit.mod($0.id) }
-        let localOutput = enabledRecords.filter { ModKit.isOverwrite($0.id) && hasFiles(in: kit.stagingFolder($0)) }
-        guard localOutput.isEmpty else { throw CollectionPublicationError.localOutputMods(localOutput.map(\.name)) }
+        let localOutputNames = localOverwriteOutputNames(profile: profile, kit: kit)
+        guard localOutputNames.isEmpty || metadata.excludeLocalOverwrite else {
+            throw CollectionPublicationError.localOutputMods(localOutputNames)
+        }
         let selected = profile.mods.filter(\.enabled).compactMap { pm -> ModRecord? in
             guard let record = kit.mod(pm.id), !record.isSeparator,
                   !ModKit.isOverwrite(record.id), !ModKit.isPandoraOutput(record.id), !ModKit.isBodySlideOutput(record.id) else { return nil }
@@ -104,7 +108,7 @@ public enum CollectionPublisher {
         guard unresolved.isEmpty else { throw CollectionPublicationError.unsupportedMods(unresolved) }
 
         let manifest = makeVortexManifest(profile: profile, mods: resolved, metadata: metadata, gameVersion: gameVersion,
-                                          generatedOutputs: generatedNames)
+                                          generatedOutputs: generatedNames, excludedOverwrite: localOutputNames)
         let apiManifest = makeAPImanifest(mods: resolved, metadata: metadata, gameVersion: gameVersion)
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("SkyrimMT-Collection-\(UUID().uuidString)", isDirectory: true)
@@ -172,16 +176,31 @@ public enum CollectionPublisher {
         let url = URL(string: "https://www.nexusmods.com/games/\(nexusGame)/collections/\(slug)/revisions/\(revision)")!
         var notes: [String] = []
         if !generatedNames.isEmpty { notes.append("Generated outputs were left out: \(generatedNames.joined(separator: ", ")). Run the matching tool after installing the collection.") }
+        if !localOutputNames.isEmpty { notes.append("Local Overwrite files were left out: \(localOutputNames.joined(separator: ", ")). Recreate or separately install these files on the destination.") }
         return CollectionPublicationResult(id: id, slug: slug, revision: revision, status: status, url: url, notes: notes)
     }
 
+    /// Local Overwrite content cannot be redistributed through a Nexus collection. The UI uses this to require an
+    /// explicit opt-out before it creates a collection that will not contain those files.
+    public static func localOverwriteOutputNames(profileName: String, kit: ModKit) -> [String] {
+        guard let profile = kit.profile(profileName) else { return [] }
+        return localOverwriteOutputNames(profile: profile, kit: kit)
+    }
+
+    private static func localOverwriteOutputNames(profile: Profile, kit: ModKit) -> [String] {
+        profile.mods.filter(\.enabled).compactMap { kit.mod($0.id) }
+            .filter { ModKit.isOverwrite($0.id) && hasFiles(in: kit.stagingFolder($0)) }.map(\.name)
+    }
+
     private static func makeVortexManifest(profile: Profile, mods: [ResolvedMod], metadata: CollectionPublicationMetadata,
-                                           gameVersion: String, generatedOutputs: [String]) -> [String: Any] {
+                                           gameVersion: String, generatedOutputs: [String], excludedOverwrite: [String]) -> [String: Any] {
         var instructions = metadata.installInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        var reminders: [String] = []
         if !generatedOutputs.isEmpty {
-            let reminder = "Generated output mods were not bundled. Run Pandora or BodySlide after installing if the selected profile used those outputs."
-            instructions = [instructions, reminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            reminders.append("Generated output mods were not bundled. Run Pandora or BodySlide after installing if the selected profile used those outputs.")
         }
+        if !excludedOverwrite.isEmpty { reminders.append("Local Overwrite files were excluded from this collection. Recreate or separately install them on the destination if they are needed.") }
+        instructions = ([instructions] + reminders).filter { !$0.isEmpty }.joined(separator: "\n\n")
         let entries: [[String: Any]] = mods.map { item in
             var source: [String: Any] = ["type": "nexus", "modId": item.modID, "fileId": item.fileID, "updatePolicy": "exact"]
             if let md5 = item.md5, !md5.isEmpty { source["md5"] = md5 }

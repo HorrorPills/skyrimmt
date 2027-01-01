@@ -2738,6 +2738,8 @@ struct CollectionPublishSheet: View {
     @State private var description = ""
     @State private var installInstructions = ""
     @State private var adultContent = false
+    @State private var excludeLocalOverwrite = false
+    @State private var localOverwriteNames: [String]
     @State private var publishing = false
     @State private var progressText = ""
     @State private var errorText: String?
@@ -2746,6 +2748,7 @@ struct CollectionPublishSheet: View {
     init(model: ModManagerModel) {
         self.model = model
         _profileName = State(initialValue: model.profile)
+        _localOverwriteNames = State(initialValue: CollectionPublisher.localOverwriteOutputNames(profileName: model.profile, kit: model.kit))
         let suggested = "\(model.profile) Collection"
         _collectionName = State(initialValue: String(suggested.prefix(36)))
         _author = State(initialValue: model.nexusUser?.name ?? "")
@@ -2755,6 +2758,7 @@ struct CollectionPublishSheet: View {
         (3...36).contains(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).count)
             && !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && summary.count <= 255
+            && (localOverwriteNames.isEmpty || excludeLocalOverwrite)
             && !publishing && result == nil
     }
 
@@ -2781,6 +2785,17 @@ struct CollectionPublishSheet: View {
                     }
                     Text("Only enabled mods from this profile are included. Choose a profile with adult mods disabled for an SFW collection.")
                         .font(.caption).foregroundStyle(.secondary).padding(.leading, 115)
+                    if !localOverwriteNames.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Local Overwrite output: \(localOverwriteNames.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            Toggle("Exclude these local files from the collection", isOn: $excludeLocalOverwrite)
+                            Text("They will not be uploaded. If the files are needed, recreate or install them separately on the destination.")
+                                .font(.caption).foregroundStyle(.secondary).padding(.leading, 22)
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
                     field("Collection name", text: $collectionName)
                     field("Nexus author", text: $author)
                     field("Short summary", text: $summary)
@@ -2838,6 +2853,10 @@ struct CollectionPublishSheet: View {
         .onChange(of: model.nexusUser?.name) { name in
             if author.isEmpty, let name { author = name }
         }
+        .onChange(of: profileName) { selected in
+            excludeLocalOverwrite = false
+            localOverwriteNames = CollectionPublisher.localOverwriteOutputNames(profileName: selected, kit: model.kit)
+        }
     }
 
     private func field(_ title: String, text: Binding<String>) -> some View {
@@ -2852,7 +2871,7 @@ struct CollectionPublishSheet: View {
         publishing = true; errorText = nil; progressText = "Preparing profile…"
         let metadata = CollectionPublicationMetadata(name: collectionName, author: author, summary: summary,
                                                      description: description, installInstructions: installInstructions,
-                                                     adultContent: adultContent)
+                                                     adultContent: adultContent, excludeLocalOverwrite: excludeLocalOverwrite)
         let kit = model.kit, client = model.client(), selectedProfile = profileName
         let selectedVersion = kit.profile(selectedProfile)?.gameVersion
         let profileVersion = selectedVersion.flatMap { value -> String? in value.isEmpty || value == "steam" ? nil : value }

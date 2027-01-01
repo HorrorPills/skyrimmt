@@ -1224,3 +1224,6 @@
 "Open draft on Nexus Mods" = "在 Nexus Mods 中打开草稿";
 "Creating draft…" = "正在创建草稿…";
 "Create draft" = "创建草稿";
+"Local Overwrite output: %@" = "本地 Overwrite 文件：%@";
+"Exclude these local files from the collection" = "从合集中排除这些本地文件";
+"They will not be uploaded. If the files are needed, recreate or install them separately on the destination." = "这些文件不会上传。如果目标设备需要这些文件，请在那里重新生成或单独安装。";

@@ -230,7 +230,7 @@ extension NexusDownloader {
         if name.isEmpty || !name.contains(".") { name = "\(fileName)-\(modID)-\(fileID).7z" }
         let dst = folder.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: dst.path), let want = md5, (try? md5Hex(of: dst)) == want.lowercased() { return dst }   // already here
-        try await fetch(urls[0], to: dst, expectedSize: size.flatMap { $0 > 0 ? $0 : nil }, progress: progress)
+        try await fetch(urls[0], to: dst, expectedSize: size.flatMap { $0 > 0 ? $0 : nil }, expectedMD5: md5, progress: progress)
         if let want = md5, !want.isEmpty, try md5Hex(of: dst) != want.lowercased() { try? FileManager.default.removeItem(at: dst); throw NexusError.checksum }
         let meta = DownloadMeta(modID: modID, fileID: fileID, modName: modName ?? fileName, fileName: fileName, version: version, md5: md5, downloadedAt: Date())
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601

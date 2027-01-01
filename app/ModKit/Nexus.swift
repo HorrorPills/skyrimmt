@@ -287,7 +287,7 @@ public final class NexusDownloader {
         let name = file?.fileName.isEmpty == false ? file!.fileName : urls[0].lastPathComponent
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let dst = folder.appendingPathComponent(name)
-        try await fetch(urls[0], to: dst, expectedSize: file?.sizeBytes, progress: progress)
+        try await fetch(urls[0], to: dst, expectedSize: file?.sizeBytes, expectedMD5: file?.md5, progress: progress)
         if let want = file?.md5, !want.isEmpty, try md5Hex(of: dst) != want.lowercased() {
             try? FileManager.default.removeItem(at: dst); throw NexusError.checksum
         }
@@ -299,7 +299,8 @@ public final class NexusDownloader {
     }
 
     /// HTTP download with resume: an existing .part continues with a Range request.
-    func fetch(_ url: URL, to dst: URL, expectedSize: Int64?, progress: @escaping (Int64, Int64?) -> Void) async throws {
+    func fetch(_ url: URL, to dst: URL, expectedSize: Int64?, expectedMD5: String? = nil, retryFromZero: Bool = true,
+               progress: @escaping (Int64, Int64?) -> Void) async throws {
         let part = dst.appendingPathExtension("part")
         let have = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
         var req = URLRequest(url: url, timeoutInterval: 60)
@@ -311,13 +312,42 @@ public final class NexusDownloader {
         let session = URLSession(configuration: client.session.configuration, delegate: writer, delegateQueue: writer.queue)
         defer { session.finishTasksAndInvalidate() }
         let task = session.dataTask(with: req)
-        let got: Int64 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int64, Error>) in
-                writer.done = { r in c.resume(with: r) }
-                task.resume()
+        let got: Int64
+        do {
+            got = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int64, Error>) in
+                    writer.done = { r in c.resume(with: r) }
+                    task.resume()
+                }
+            } onCancel: { task.cancel() }
+        } catch NexusError.http(416, _) where have > 0 && retryFromZero {
+            // A stale or complete .part can make Range start at/past EOF. Discard it and retry once from byte zero.
+            try? FileManager.default.removeItem(at: part)
+            return try await fetch(url, to: dst, expectedSize: expectedSize, expectedMD5: expectedMD5,
+                                   retryFromZero: false, progress: progress)
+        }
+        if let e = expectedSize, e > 0, got != e {
+            // Nexus file metadata can lag the bytes served by its CDN. When Nexus supplied an MD5, that digest is
+            // authoritative for the downloaded archive; only reject the size discrepancy when the digest also fails.
+            if let expectedMD5, !expectedMD5.isEmpty {
+                let actual = (try? md5Hex(of: part))?.lowercased()
+                guard actual == expectedMD5.lowercased() else {
+                    try? FileManager.default.removeItem(at: part)
+                    if retryFromZero {
+                        return try await fetch(url, to: dst, expectedSize: expectedSize, expectedMD5: expectedMD5,
+                                               retryFromZero: false, progress: progress)
+                    }
+                    throw NexusError.checksum
+                }
+            } else {
+                try? FileManager.default.removeItem(at: part)
+                if retryFromZero {
+                    return try await fetch(url, to: dst, expectedSize: expectedSize, expectedMD5: expectedMD5,
+                                           retryFromZero: false, progress: progress)
+                }
+                throw NexusError.badResponse("size \(got) ≠ \(e)")
             }
-        } onCancel: { task.cancel() }
-        if let e = expectedSize, e > 0, got != e { throw NexusError.badResponse("size \(got) ≠ \(e)") }
+        }
         try? FileManager.default.removeItem(at: dst)
         try FileManager.default.moveItem(at: part, to: dst)
     }

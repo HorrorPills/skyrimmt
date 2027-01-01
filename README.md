@@ -15,7 +15,7 @@ Skyrim Special Edition / Anniversary Edition on Apple Silicon Macs — one-click
 **Mod manager**
 - Archive and FOMOD installs, choice of Nexus files, empty mods
 - Nexus Mods: browse, Mod Manager Download, updates, endorse, track
-- Nexus Collections and Wabbajack modlists; Mod Organizer 2 import
+- Nexus Collections: install, update and repair; create a draft from a profile; Wabbajack modlists and Mod Organizer 2 import
 - Essentials (SKSE, Address Library, Engine Fixes, SkyUI…) in one click
 - Conflicts, priorities, categories, colour tags, notes
 - Data folder view with per-file origin and conflicts

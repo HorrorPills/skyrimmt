@@ -32,6 +32,7 @@ public enum CollectionPublicationError: Error, CustomStringConvertible {
     case invalid(String)
     case unsupportedMods([String])
     case localOutputMods([String])
+    case adultMods([String])
     case uploadTooLarge
     case uploadFailed(String)
 
@@ -44,6 +45,10 @@ public enum CollectionPublicationError: Error, CustomStringConvertible {
             return "These enabled mods do not have a resolvable Nexus file: \(shown)\(more). Add their Nexus file IDs or disable them in the profile before publishing."
         case .localOutputMods(let names):
             return "The selected profile has local output in \(names.joined(separator: ", ")). These files are not uploaded to Nexus. Move them into a shareable Nexus mod or disable the output mod before publishing."
+        case .adultMods(let names):
+            let shown = names.prefix(12).joined(separator: ", ")
+            let more = names.count > 12 ? " and \(names.count - 12) more" : ""
+            return "The selected profile includes Nexus mods marked as adult: \(shown)\(more). Disable them for an SFW collection, or mark the collection as adult."
         case .uploadTooLarge: return "The collection archive is over Nexus's 100 MiB single-upload limit."
         case .uploadFailed(let reason): return "Nexus collection upload failed: \(reason)"
         }
@@ -56,6 +61,7 @@ public enum CollectionPublisher {
         var modID: Int
         var fileID: Int
         var md5: String?
+        var adultContent: Bool?
     }
 
     /// Upload only the manifest and create an unpublished Nexus draft. Mod archives and local paths are never included.
@@ -81,6 +87,16 @@ public enum CollectionPublisher {
         }
         guard !selected.isEmpty else { throw CollectionPublicationError.invalid("The selected profile has no enabled shareable mods.") }
 
+        progress("Checking Nexus adult-content labels…")
+        var nexusDetails = await kit.refreshNexusDetails { ids in try await client.modDetails(modIDs: ids) }
+        let adultMods = selected.filter { record in
+            guard let modID = record.nexus?.modID else { return false }
+            return nexusDetails[modID]?.adult == true
+        }
+        guard metadata.adultContent || adultMods.isEmpty else {
+            throw CollectionPublicationError.adultMods(adultMods.map(\.name))
+        }
+
         var resolved: [ResolvedMod] = []
         var unresolved: [String] = []
         let generatedNames = enabledRecords.filter { ModKit.isPandoraOutput($0.id) || ModKit.isBodySlideOutput($0.id) }
@@ -89,7 +105,7 @@ public enum CollectionPublisher {
         for record in selected {
             if let nexus = record.nexus, let fileID = nexus.fileID {
                 resolved.append(ResolvedMod(record: record, modID: nexus.modID, fileID: fileID,
-                                            md5: record.source?.md5?.lowercased()))
+                                            md5: record.source?.md5?.lowercased(), adultContent: nexusDetails[nexus.modID]?.adult))
                 continue
             }
             var digest = record.source?.md5?.lowercased()
@@ -103,9 +119,20 @@ public enum CollectionPublisher {
             let unique = Dictionary(matches.map { ("\($0.0.modID):\($0.1.fileID)", $0) }, uniquingKeysWith: { first, _ in first })
             guard unique.count == 1, let match = unique.values.first else { unresolved.append(record.name); continue }
             resolved.append(ResolvedMod(record: record, modID: match.0.modID, fileID: match.1.fileID,
-                                        md5: match.1.md5?.lowercased() ?? digest))
+                                        md5: match.1.md5?.lowercased() ?? digest,
+                                        adultContent: nexusDetails[match.0.modID]?.adult))
         }
         guard unresolved.isEmpty else { throw CollectionPublicationError.unsupportedMods(unresolved) }
+
+        let missingDetailIDs = Set(resolved.map(\.modID)).subtracting(nexusDetails.keys)
+        if !missingDetailIDs.isEmpty, let fresh = try? await client.modDetails(modIDs: missingDetailIDs.sorted()) {
+            nexusDetails.merge(fresh, uniquingKeysWith: { _, fresh in fresh })
+        }
+        for index in resolved.indices { resolved[index].adultContent = nexusDetails[resolved[index].modID]?.adult }
+        let resolvedAdultMods = resolved.filter { $0.adultContent == true }
+        guard metadata.adultContent || resolvedAdultMods.isEmpty else {
+            throw CollectionPublicationError.adultMods(resolvedAdultMods.map { $0.record.name })
+        }
 
         let manifest = makeVortexManifest(profile: profile, mods: resolved, metadata: metadata, gameVersion: gameVersion,
                                           generatedOutputs: generatedNames, excludedOverwrite: localOutputNames)
@@ -255,6 +282,7 @@ public enum CollectionPublisher {
         let apiMods: [[String: Any]] = mods.map { item in
             var source: [String: Any] = ["type": "nexus", "mod_id": String(item.modID), "file_id": String(item.fileID), "update_policy": "exact"]
             if let md5 = item.md5, !md5.isEmpty { source["md5"] = md5 }
+            if let adultContent = item.adultContent { source["adult_content"] = adultContent }
             if let path = item.record.source?.path, !path.isEmpty { source["logical_filename"] = URL(fileURLWithPath: path).lastPathComponent }
             return ["name": item.record.name, "version": item.record.version, "optional": false,
                     "domain_name": nexusGame, "source": source]

@@ -338,12 +338,27 @@ extension NexusClient {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw NexusError.badResponse("collection API response") }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        let message = json["detail"] as? String ?? json["message"] as? String ?? json["title"] as? String ?? ""
+        let message = collectionAPIErrorMessage(json)
         switch http.statusCode {
         case 200...201: return json
         case 401: throw NexusError.invalidKey
         case 429: throw NexusError.rateLimited(retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init))
         default: throw NexusError.http(http.statusCode, message)
         }
+    }
+
+    /// Nexus returns structured JSON pointer errors for invalid collection manifests. Keep those details so a
+    /// rejected mod/file reference can be traced to its manifest entry instead of showing only the generic 422.
+    private func collectionAPIErrorMessage(_ json: [String: Any]) -> String {
+        let summary = json["detail"] as? String ?? json["message"] as? String ?? json["title"] as? String ?? ""
+        let errors = (json["errors"] as? [[String: Any]] ?? []).compactMap { error -> String? in
+            guard let detail = error["detail"] as? String, !detail.isEmpty else { return nil }
+            let pointer = error["pointer"] as? String
+            return pointer.map { "\($0): \(detail)" } ?? detail
+        }
+        guard !errors.isEmpty else { return summary }
+        let shown = errors.prefix(8).joined(separator: "\n")
+        let more = errors.count > 8 ? "\n…and \(errors.count - 8) more validation errors" : ""
+        return ([summary, shown + more].filter { !$0.isEmpty }).joined(separator: "\n")
     }
 }

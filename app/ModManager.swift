@@ -1789,10 +1789,12 @@ final class ModManagerModel: ObservableObject {
 
 struct ModManagerView: View {
     @ObservedObject var model: ModManagerModel
+    @State private var showCollectionPublisher = false
 
     var body: some View {
         content.modifier(UndoManagerBridge(model: model))
             .sheet(item: $model.iniEditor) { st in IniEditorView(state: st, kit: model.kit) { model.iniEditor = nil } }
+            .sheet(isPresented: $showCollectionPublisher) { CollectionPublishSheet(model: model) }
     }
 
     private var content: some View {
@@ -2025,6 +2027,22 @@ struct ModManagerView: View {
                 TextField("Collection link from nexusmods.com", text: $model.colText).textFieldStyle(.roundedBorder)
                     .onSubmit { model.lookUpCollection() }
                 Button("Look up") { model.lookUpCollection() }.disabled(model.colRunning)
+            }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Share a profile as a Nexus Collection").font(.headline)
+                    Text(localized(model.nexusKeyStored
+                         ? "Creates an unpublished draft. Only enabled mods from the chosen profile are included."
+                         : "Add your Nexus API key in Downloads before creating a collection."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !model.nexusKeyStored {
+                    Button("Open Downloads") { model.section = .downloads }
+                }
+                Button("Create Nexus draft…") { showCollectionPublisher = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.nexusKeyStored || model.colRunning || model.busy != nil)
             }
             if let info = model.colInfo {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2708,4 +2726,167 @@ struct SidebarDrop: DropDelegate {
     }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
     func performDrop(info: DropInfo) -> Bool { model.draggingSection = nil; model.saveSidebarOrder(); return true }
+}
+
+struct CollectionPublishSheet: View {
+    @ObservedObject var model: ModManagerModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var profileName: String
+    @State private var collectionName: String
+    @State private var author: String
+    @State private var summary = ""
+    @State private var description = ""
+    @State private var installInstructions = ""
+    @State private var adultContent = false
+    @State private var excludeLocalOverwrite = false
+    @State private var localOverwriteNames: [String]
+    @State private var publishing = false
+    @State private var progressText = ""
+    @State private var errorText: String?
+    @State private var result: CollectionPublicationResult?
+
+    init(model: ModManagerModel) {
+        self.model = model
+        _profileName = State(initialValue: model.profile)
+        _localOverwriteNames = State(initialValue: CollectionPublisher.localOverwriteOutputNames(profileName: model.profile, kit: model.kit))
+        let suggested = "\(model.profile) Collection"
+        _collectionName = State(initialValue: String(suggested.prefix(36)))
+        _author = State(initialValue: model.nexusUser?.name ?? "")
+    }
+
+    private var valid: Bool {
+        (3...36).contains(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).count)
+            && !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && summary.count <= 255
+            && (localOverwriteNames.isEmpty || excludeLocalOverwrite)
+            && !publishing && result == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Create a Nexus Collection draft").font(.title2.bold())
+                    Text("SkyrimMT uploads the collection manifest. Mod archives and local file paths stay on this Mac.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Profile").frame(width: 115, alignment: .leading)
+                        Picker("Profile", selection: $profileName) {
+                            ForEach(model.profiles, id: \.self) { Text($0).tag($0) }
+                        }
+                        .frame(maxWidth: 360, alignment: .leading)
+                    }
+                    Text("Only enabled mods from this profile are included. Choose a profile with adult mods disabled for an SFW collection.")
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 115)
+                    if !localOverwriteNames.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Local Overwrite output: \(localOverwriteNames.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            Toggle("Exclude these local files from the collection", isOn: $excludeLocalOverwrite)
+                            Text("They will not be uploaded. If the files are needed, recreate or install them separately on the destination.")
+                                .font(.caption).foregroundStyle(.secondary).padding(.leading, 22)
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    field("Collection name", text: $collectionName)
+                    field("Nexus author", text: $author)
+                    field("Short summary", text: $summary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Description")
+                        TextEditor(text: $description).font(.body).frame(minHeight: 76)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Install instructions")
+                        TextEditor(text: $installInstructions).font(.body).frame(minHeight: 60)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
+                    }
+                    Toggle("This collection contains adult content", isOn: $adultContent)
+                    Text("Nexus uses this setting to label the collection. Mark it if any included mod contains adult content.")
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 22)
+                    if let result {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(localizedFormat("Nexus draft created · revision %ld · %@", result.revision, result.status), systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            ForEach(result.notes, id: \.self) { note in
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Button("Open draft on Nexus Mods") { NSWorkspace.shared.open(result.url) }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if let errorText {
+                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Divider()
+            HStack {
+                if publishing {
+                    ProgressView().controlSize(.small)
+                    Text(progressText.isEmpty ? "Creating draft…" : progressText).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Create draft") { publish() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!valid || !model.nexusKeyStored)
+            }
+        }
+        .padding(18)
+        .frame(width: 620, height: 690)
+        .onAppear {
+            model.checkKey()
+            if author.isEmpty { author = model.nexusUser?.name ?? "" }
+        }
+        .onChange(of: model.nexusUser?.name) { name in
+            if author.isEmpty, let name { author = name }
+        }
+        .onChange(of: profileName) { selected in
+            excludeLocalOverwrite = false
+            localOverwriteNames = CollectionPublisher.localOverwriteOutputNames(profileName: selected, kit: model.kit)
+        }
+    }
+
+    private func field(_ title: String, text: Binding<String>) -> some View {
+        HStack(alignment: .top) {
+            Text(title).frame(width: 115, alignment: .leading).padding(.top, 5)
+            TextField(title, text: text).textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func publish() {
+        guard valid else { return }
+        publishing = true; errorText = nil; progressText = "Preparing profile…"
+        let metadata = CollectionPublicationMetadata(name: collectionName, author: author, summary: summary,
+                                                     description: description, installInstructions: installInstructions,
+                                                     adultContent: adultContent, excludeLocalOverwrite: excludeLocalOverwrite)
+        let kit = model.kit, client = model.client(), selectedProfile = profileName
+        let selectedVersion = kit.profile(selectedProfile)?.gameVersion
+        let profileVersion = selectedVersion.flatMap { value -> String? in value.isEmpty || value == "steam" ? nil : value }
+        let version = profileVersion ?? model.gameVersion()
+        Task { @MainActor in
+            do {
+                let published = try await CollectionPublisher.publish(profileName: selectedProfile, kit: kit, client: client,
+                                                                        metadata: metadata, gameVersion: version) { stage in
+                    Task { @MainActor in self.progressText = stage }
+                }
+                result = published
+            } catch {
+                errorText = String(describing: error)
+            }
+            publishing = false
+        }
+    }
 }

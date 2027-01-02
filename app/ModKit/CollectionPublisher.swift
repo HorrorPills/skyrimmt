@@ -42,7 +42,7 @@ public enum CollectionPublicationError: Error, CustomStringConvertible {
         case .unsupportedMods(let names):
             let shown = names.prefix(12).joined(separator: ", ")
             let more = names.count > 12 ? " and \(names.count - 12) more" : ""
-            return "These enabled mods do not have a resolvable Nexus file: \(shown)\(more). Add their Nexus file IDs or disable them in the profile before publishing."
+            return "These enabled mods do not have an available Nexus file: \(shown)\(more). Replace them with an available Nexus source or disable them in this profile before publishing."
         case .localOutputMods(let names):
             return "The selected profile has local output in \(names.joined(separator: ", ")). These files are not uploaded to Nexus. Move them into a shareable Nexus mod or disable the output mod before publishing."
         case .adultMods(let names):
@@ -118,6 +118,14 @@ public enum CollectionPublisher {
             if let wantedID = record.nexus?.modID { matches = matches.filter { $0.0.modID == wantedID } }
             let unique = Dictionary(matches.map { ("\($0.0.modID):\($0.1.fileID)", $0) }, uniquingKeysWith: { first, _ in first })
             guard unique.count == 1, let match = unique.values.first else { unresolved.append(record.name); continue }
+            // MD5 search can still return a file from a deleted Nexus mod. Verify that manually installed archives
+            // resolve to a file which is still available for collection recipients before uploading anything.
+            let currentFiles: [NexusFileInfo]
+            do { currentFiles = try await client.files(match.0.modID) }
+            catch NexusError.http(404, _) { unresolved.append(record.name); continue }
+            guard currentFiles.contains(where: { $0.fileID == match.1.fileID && $0.category.uppercased() != "REMOVED" }) else {
+                unresolved.append(record.name); continue
+            }
             resolved.append(ResolvedMod(record: record, modID: match.0.modID, fileID: match.1.fileID,
                                         md5: match.1.md5?.lowercased() ?? digest,
                                         adultContent: nexusDetails[match.0.modID]?.adult))

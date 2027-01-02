@@ -142,9 +142,18 @@ public enum CollectionPublisher {
         put.httpMethod = "PUT"; put.httpBody = bytes
         put.setValue("attachment; filename=\"\(archive.lastPathComponent)\"", forHTTPHeaderField: "Content-Disposition")
         put.setValue(md5Base64, forHTTPHeaderField: "Content-MD5")
-        let (_, putResponse) = try await client.session.data(for: put)
-        guard let putStatus = (putResponse as? HTTPURLResponse)?.statusCode, (200...299).contains(putStatus) else {
-            throw CollectionPublicationError.uploadFailed("file transfer was rejected")
+        let signedHeaders = Set((URLComponents(url: presignedURL, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+            .first(where: { $0.name.lowercased() == "x-amz-signedheaders" })?.value?.split(separator: ";")
+            .map { $0.lowercased() } ?? [])
+        if signedHeaders.contains("content-type") {
+            put.setValue(upload["content_type"] as? String ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
+        }
+        let (putData, putResponse) = try await client.session.data(for: put)
+        guard let putHTTP = putResponse as? HTTPURLResponse else {
+            throw CollectionPublicationError.uploadFailed("storage returned no HTTP response")
+        }
+        guard (200...299).contains(putHTTP.statusCode) else {
+            throw CollectionPublicationError.uploadFailed(storageFailure(status: putHTTP.statusCode, data: putData))
         }
         _ = try await client.collectionV3Request("uploads/\(uploadID)/finalise", method: "POST")
 
@@ -263,6 +272,22 @@ public enum CollectionPublisher {
             if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { return true }
         }
         return false
+    }
+
+    private static func storageFailure(status: Int, data: Data) -> String {
+        guard let body = String(data: data, encoding: .utf8) else { return "HTTP \(status)" }
+        func value(_ tag: String) -> String? {
+            let pattern = "<\(tag)>(.*?)</\(tag)>"
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
+                  let match = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
+                  let range = Range(match.range(at: 1), in: body) else { return nil }
+            return String(body[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let code = value("Code"), message = value("Message")
+        if let code, let message { return "HTTP \(status) (\(code)): \(message)" }
+        if let code { return "HTTP \(status) (\(code))" }
+        if let message { return "HTTP \(status): \(message)" }
+        return "HTTP \(status)"
     }
 }
 
